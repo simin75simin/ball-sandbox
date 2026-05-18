@@ -23,14 +23,14 @@ WORLD_OX = HUD_W
 WORLD_OY = 0
 
 # ---------- 字体 (CJK 用微软雅黑) ----------
-FONT_PATH = Path("C:/Windows/Fonts/msyh.ttc")
-
-
 def load_font(size: int, bold: bool = False) -> pygame.font.Font:
-    if FONT_PATH.exists():
-        f = pygame.font.Font(str(FONT_PATH), size)
-        f.set_bold(bold)
-        return f
+    """加载 CJK 字体, 优先 Windows 自带的微软雅黑, 退化到黑体, 再退化到 Arial."""
+    for p in (Path("C:/Windows/Fonts/msyh.ttc"),
+              Path("C:/Windows/Fonts/simhei.ttf")):
+        if p.exists():
+            f = pygame.font.Font(str(p), size)
+            f.set_bold(bold)
+            return f
     return pygame.font.SysFont("arial", size, bold=bold)
 
 
@@ -513,16 +513,15 @@ class App:
         y += 40
 
         # 每次添加球数 (数字输入 + slider 都要)
-        self.spawn_sl = Slider((x0, y, bw, 14), "每次添加球数", 1, 5000,
+        self.spawn_sl = Slider((x0, y, bw, 14), "每次添加球数", 1, 50_000,
                                s.spawn_count, fmt="{:.0f}", integer=True, log=True,
                                on_change=lambda v: (setattr(s, "spawn_count", v),
-                                                    setattr(self.spawn_in, "value", v),
-                                                    setattr(self.spawn_in, "text", str(v))))
+                                                    self._sync_spawn_input(v)))
         y += 24
         self.spawn_in = NumberInput((x0, y, bw, 24), "(或直接输入)", s.spawn_count,
-                                    vmin=1, vmax=200_000,
+                                    vmin=1, vmax=50_000,
                                     on_commit=lambda v: (setattr(s, "spawn_count", v),
-                                                         self.spawn_sl.__setattr__("_value", min(v, self.spawn_sl.vmax))))
+                                                         setattr(self.spawn_sl, "_value", v)))
         y += 40
 
         # 暂停 / 清空 按钮
@@ -543,6 +542,11 @@ class App:
     def _clear(self):
         self.state.pos = np.zeros((0, 2), dtype=np.float64)
         self.state.vel = np.zeros((0, 2), dtype=np.float64)
+
+    def _sync_spawn_input(self, v: int):
+        if not self.spawn_in.focused:
+            self.spawn_in.value = v
+            self.spawn_in.text = str(v)
 
     # ---------- 事件 / 主循环 ----------
     def run(self):

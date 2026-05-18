@@ -63,16 +63,6 @@ def _cell_index(x, y, cell, gw):
     return cy * gw + cx
 
 
-@njit(cache=True, fastmath=True, parallel=True)
-def _count_cells(pos, cell_count, cell, gw):
-    n = pos.shape[0]
-    for i in prange(n):
-        idx = _cell_index(pos[i, 0], pos[i, 1], cell, gw)
-        # 并行原子加 -- Numba 在 prange 中对一维 int 数组的 += 不是原子的,
-        # 所以这里用 atomic 替代: 用串行 loop. 网格小时影响不大.
-        cell_count[idx] += 1
-
-
 @njit(cache=True, fastmath=True)
 def _count_cells_serial(pos, cell_count, cell, gw):
     n = pos.shape[0]

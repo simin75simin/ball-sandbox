@@ -22,7 +22,6 @@ dependencies = [
     { name = "numpy" },
     { name = "pillow" },
     { name = "pygame-ce" },
-    { name = "pygame-gui" },
 ]
 
 [package.dev-dependencies]
@@ -38,7 +37,6 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.4.5" },
     { name = "pillow", specifier = ">=12.2.0" },
     { name = "pygame-ce", specifier = ">=2.5.7" },
-    { name = "pygame-gui", specifier = ">=0.6.14" },
 ]
 
 [package.metadata.requires-dev]
@@ -275,18 +273,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pygame-gui"
-version = "0.6.14"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pygame-ce" },
-    { name = "python-i18n" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/29/bf/d2589b06e39a6588480e6313ab530a6073a4ac6734d0f48a1883a5c46236/pygame_gui-0.6.14-py2.py3-none-any.whl", hash = "sha256:e351e88fab01756af6338d071c3cf6ce832a90c3b9f7db4fcb7b5216d5634482", size = 30896869, upload-time = "2025-05-30T18:25:53.938Z" },
-]
-
-[[package]]
 name = "pyinstaller"
 version = "6.20.0"
 source = { registry = "https://pypi.org/simple" }
@@ -325,15 +311,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/1a/67/f4452d68793fb15beba4f19ef39a38a8822f0da7452b503c400d5a21f5c1/pyinstaller_hooks_contrib-2026.5.tar.gz", hash = "sha256:f066dfca8f7c45ff6336c9cf9fe25b4e48bfeb322a1aa24faaedfb8a8d1b0b08", size = 173689, upload-time = "2026-05-04T22:36:55.124Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f6/5c/fd465d11da4d12b50d7eb5d2ee2ceb780d8d049dbb489f3828d131e387af/pyinstaller_hooks_contrib-2026.5-py3-none-any.whl", hash = "sha256:ea1535783fbdac4626351709e83f3ea80b681d3a4745763ebb407b5e27342eb9", size = 457314, upload-time = "2026-05-04T22:36:53.598Z" },
-]
-
-[[package]]
-name = "python-i18n"
-version = "0.3.9"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/fe/32/d9ba976458c9503ec22db4eb677a5d919edaecd73d893effeaa92a67b84b/python-i18n-0.3.9.tar.gz", hash = "sha256:df97f3d2364bf3a7ebfbd6cbefe8e45483468e52a9e30b909c6078f5f471e4e8", size = 11778, upload-time = "2020-08-26T14:31:27.512Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5a/73/9a0b2974dd9a3d50788d235f10c4d73c2efcd22926036309645fc2f0db0c/python_i18n-0.3.9-py3-none-any.whl", hash = "sha256:bda5b8d889ebd51973e22e53746417bd32783c9bd6780fd27cadbb733915651d", size = 13750, upload-time = "2020-08-26T14:31:26.266Z" },
 ]
 
 [[package]]

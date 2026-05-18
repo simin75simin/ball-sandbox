@@ -495,16 +495,15 @@ class App:
                              s.ball_radius, fmt="{:.1f}",
                              on_change=lambda v: setattr(s, "ball_radius", v))
         y += 40
-        self.spawn_sl = Slider((x0, y, bw, 14), "每次添加球数", 1, 5000,
+        self.spawn_sl = Slider((x0, y, bw, 14), "每次添加球数", 1, 50_000,
                                s.spawn_count, fmt="{:.0f}", integer=True, log=True,
                                on_change=lambda v: (setattr(s, "spawn_count", v),
-                                                    setattr(self.spawn_in, "value", v),
-                                                    setattr(self.spawn_in, "text", str(v))))
+                                                    self._sync_spawn_input(v)))
         y += 24
         self.spawn_in = NumberInput((x0, y, bw, 24), "(或直接输入)", s.spawn_count,
-                                    vmin=1, vmax=200_000,
+                                    vmin=1, vmax=50_000,
                                     on_commit=lambda v: (setattr(s, "spawn_count", v),
-                                                         self.spawn_sl.__setattr__("_value", min(v, self.spawn_sl.vmax))))
+                                                         setattr(self.spawn_sl, "_value", v)))
         y += 40
 
         self.pause_btn = Button((x0, y, (bw - 8) // 2, 32), "暂停",
@@ -523,6 +522,12 @@ class App:
     def _clear(self):
         self.state.pos = np.zeros((0, 2), dtype=np.float64)
         self.state.vel = np.zeros((0, 2), dtype=np.float64)
+
+    def _sync_spawn_input(self, v: int):
+        # 拖 slider 时同步到 input, 但用户正在打字就别打断
+        if not self.spawn_in.focused:
+            self.spawn_in.value = v
+            self.spawn_in.text = str(v)
 
     def run(self):
         DT = 1.0 / 60.0
