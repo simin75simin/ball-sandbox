@@ -6,3 +6,6 @@ __pycache__/
 *.nbi
 *.nbc
 .numba_cache/
+build/
+dist/
+*.spec
