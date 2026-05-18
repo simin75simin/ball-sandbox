@@ -1,0 +1,13 @@
+[project]
+name = "ball-sim"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "imageio>=2.37.3",
+    "imageio-ffmpeg>=0.6.0",
+    "numba>=0.65.1",
+    "numpy>=2.4.5",
+    "pillow>=12.2.0",
+    "pygame-ce>=2.5.7",
+    "pygame-gui>=0.6.14",
+]
