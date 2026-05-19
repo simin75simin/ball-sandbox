@@ -1,79 +1,128 @@
-# 小球落入大圆环 — 物理仿真 + 交互沙盒
+# Ball Sandbox — 2D ball-in-circle physics
 
-## 两个程序
+A small 2D physics playground inspired by ["2^27 balls dropped inside a
+circle"](https://www.youtube.com/watch?v=7IE2kM6vyAw): an offline MP4
+renderer plus an interactive Pygame sandbox with multiple container shapes
+and live-tunable physics.
 
-### 1. 离线渲染: [`sim.py`](sim.py)
+UI defaults to English; click **EN / 中文** in the top-right to switch.
 
-参考 [2^27 balls dropped inside a circle](https://www.youtube.com/watch?v=7IE2kM6vyAw)
-的视觉效果, 用 Python + NumPy + Numba 渲染**仅墙碰撞**版本到 mp4.
+[**Download for Windows →**](https://github.com/simin75simin/ball-sandbox/releases/latest)
+
+## Two programs
+
+### 1. Offline renderer — [`sim.py`](sim.py)
+
+Renders the wall-only "drop balls into a circle" scene to `output_nocollide.mp4`
+using NumPy + Numba.
 
 ```powershell
-uv run python sim.py   # 生成 output_nocollide.mp4
+uv run python sim.py
 ```
 
-- 80 000 个亚像素球 (r=0.16) 在 R=380 的圆里
-- 同时在圆顶下方释放, 初速 ±220 px/s 抖动
-- 颜色按当前 y 算光谱: 容器顶=红, 容器底=紫
-- 16 MB, 12 秒
+- 22 000 balls in a 270 px circle
+- Released simultaneously from a small cluster just below the top of the ring
+- Per-frame colors = current y (top = red, bottom = violet)
+- 10 s @ 60 FPS, ~15 MB
 
-参数都在 [`sim.py`](sim.py) 顶部的 CONFIG 块里.
+All knobs live in the CONFIG block at the top of [sim.py](sim.py).
 
-### 2. 交互式沙盒: [`interactive.py`](interactive.py)
-
-可以实时拖动、添加球、调整物理参数、切换容器形状.
+### 2. Interactive sandbox — [`interactive.py`](interactive.py) / [`interactive_app.py`](interactive_app.py)
 
 ```powershell
+uv run python interactive.py        # dev build (Numba JIT, faster physics)
+uv run python interactive_app.py    # pure-NumPy build (no JIT, ships in the .exe)
+```
+
+Four container shapes (circle / square / triangle / ellipse), live sliders
+for gravity, restitution, damping, ball radius, balls-per-click and container
+size, plus pause / clear and language toggle.
+
+#### Controls
+
+| Mouse / Key | Action |
+|---|---|
+| Left click   | Spawn a cluster of balls at the cursor |
+| Right drag   | Continuous spray |
+| Scroll wheel | Fine-tune the slider under the cursor |
+| `Esc`        | Quit |
+
+Everything else (gravity / restitution / damping / ball radius / spawn count /
+container size / shape / pause / clear / language) is on the left panel.
+
+## How to get it
+
+### Windows — single-file exe (no Python required)
+
+Grab `BallSandbox.exe` from the
+[latest release](https://github.com/simin75simin/ball-sandbox/releases/latest).
+~20 MB, double-click to run. First launch takes 1-2 s while PyInstaller
+unpacks to `%TEMP%`.
+
+### From source (any OS with a recent Python)
+
+```powershell
+uv sync                       # creates .venv, installs numpy / numba / pygame-ce / imageio / pillow
 uv run python interactive.py
 ```
 
-#### 操作
+[uv](https://docs.astral.sh/uv/) is recommended; plain `pip install -e .`
+in a venv also works.
 
-| 键 / 鼠标 | 作用 |
+## Implementation notes
+
+Each physics substep (4× per frame → 240 Hz):
+
+1. Semi-implicit Euler integrate: `v += g·dt;  v *= damping;  x += v·dt`
+2. (offline renderer only) PBD position projection — uniform grid hash,
+   `cell = max(2r, 1px)`, each ball checks its own cell + 8 neighbors
+3. Re-derive `v = (x - x_prev) / dt` (canonical PBD move)
+4. Wall constraint — project the ball back inside and reflect the normal
+   velocity. **Must come after step 3**, otherwise the position-derived
+   velocity overwrites the bounce and balls appear to stick to the wall.
+
+Per-shape wall constraints in the interactive sandbox:
+- **Circle**: project to `R - r`, reflect radial velocity
+- **Square**: 4 axis-aligned faces, each handled independently
+- **Triangle**: equilateral, three outward edge normals + apothem `R/2`
+- **Ellipse**: `(x/a)² + (y/b)² > 1` → radial-scaling projection, gradient
+  used as the surface normal for velocity reflection
+
+Colors: each frame computes HSV → RGB from the current y coordinate so the
+ball cloud always reads as a top-red → bottom-violet spectrum.
+
+Rendering:
+- Ball radius ≤ 1 px: pokes pixels directly via `pygame.surfarray.pixels3d`
+- Larger: per-ball `pygame.draw.circle`
+
+## Scaling toward 2²⁷ balls
+
+134 million balls is well past what this CPU pipeline can do. Practical
+paths:
+
+- **Taichi / CUDA**: port `count / scatter / resolve` into GPU kernels with
+  `ti.atomic_add`. An RTX 30-series box can sustain ~10⁷ balls at 30 FPS.
+- **NVIDIA Mochi** ([arXiv:2402.14801](https://arxiv.org/abs/2402.14801)):
+  treat balls as spheres in a BVH and trace queries with RT cores; reaches
+  10⁸.
+- **PIC / FLIP**: once balls are well under one pixel each, individual
+  collisions stop being visible. Most viral "many balls in a circle" videos
+  are really fluid sims rendered as particles.
+
+## Repo layout
+
+| File | Purpose |
 |---|---|
-| 鼠标左键   | 在光标处加一簇球 |
-| 鼠标右键拖 | 持续喷射 |
-| 鼠标滚轮   | 在 slider 上微调 |
-| `esc`      | 退出 |
+| `sim.py`             | Offline MP4 renderer (Numba) |
+| `interactive.py`     | Pygame sandbox, Numba physics — dev build |
+| `interactive_app.py` | Pygame sandbox, pure NumPy — gets packaged into the exe |
+| `snapshot.py`        | Dumps PNG keyframes from `sim.py` |
+| `gen_icon.py`        | Procedurally renders `icon.ico` |
+| `snapshots/`         | Pre-rendered keyframes |
 
-其他参数 (重力 / 弹性 / 阻尼 / 球半径 / 每次球数 / 容器大小 / 形状切换 / 暂停 /
-清空) 都在左侧面板用 slider / 按钮 / 输入框操作.
-
-#### 实现要点
-
-物理: 半隐式欧拉 + 墙约束 + Numba JIT, 60 FPS × 4 子步 = 物理 240 Hz.
-
-四种容器各自的墙约束:
-- **圆**: 出 `R-r` 则沿径向投影回 + 反射径向速度
-- **方**: 4 个轴对齐面, 每面独立投影/反射
-- **三角**: 等边三角形, 3 条边各自的外法向 + apothem (`R/2`)
-- **椭圆**: `(x/a)² + (y/b)² > 1` 用径向缩放近似投影, 法向用椭圆梯度
-
-颜色: 每帧根据球的当前 y 算 HSV → RGB (容器顶=红, 容器底=紫).
-
-球的渲染:
-- 半径 ≤ 1: 直接戳像素 (用 `pygame.surfarray.pixels3d`)
-- 半径 > 1: `pygame.draw.circle` 逐球画
-
-## 关键帧 (sim.py 输出)
-
-![](snapshots/nocollide/frame_0005.png)
-![](snapshots/nocollide/frame_0030.png)
-![](snapshots/nocollide/frame_0120.png)
-![](snapshots/nocollide/frame_0600.png)
-
-t≈0.08s / 0.5s / 2s / 10s — 从顶部小簇释放, 落到底部弹起, 形成甜甜圈空腔, 最后铺底.
-
-## 历史教训 (调试笔记)
-
-- 早期版本墙反射不起作用: 顺序错把 `_recover_velocity` 放在墙约束之后,
-  把刚反射出来的速度又用位置差覆盖回去. 修法是墙约束必须放在 `_recover_velocity`
-  之后, 见 [sim.py 的 `_physics_substep`](sim.py).
-- 球-球碰撞模式被删了, 因为在 r=0.16 + 1.4% 填充率下, PBD 每次只能推 0.04 像素,
-  亚像素位移肉眼看不出, 视觉上和无碰撞几乎一样. 想要可见的碰撞效应得用更大的球
-  (r ≥ 1.5) 或更高的填充率.
-
-## 参考
+## References
 
 - [Ten Minute Physics — Position Based Dynamics](https://matthias-research.github.io/pages/tenMinutePhysics/index.html)
-- [Taichi DEM 碰撞检测博客](https://docs.taichi-lang.org/blog/acclerate-collision-detection-with-taichi)
+- [Taichi DEM collision-detection blog](https://docs.taichi-lang.org/blog/acclerate-collision-detection-with-taichi)
+- [Mochi: GPU ray-tracing for sphere collisions (arXiv:2402.14801)](https://arxiv.org/abs/2402.14801)
 - [2^27 balls dropped inside a circle (YouTube)](https://www.youtube.com/watch?v=7IE2kM6vyAw)

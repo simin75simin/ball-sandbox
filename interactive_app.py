@@ -1,7 +1,7 @@
-"""交互式小球物理沙盒 (纯 NumPy 版, 用于打包成 .exe).
+"""Interactive ball physics sandbox (pure-NumPy build for PyInstaller).
 
-逻辑跟 interactive.py 一致, 但去掉了 numba 依赖, 物理用 NumPy 矢量化.
-对于 N ≲ 20 000 个球, 性能足以撑住 60 FPS.
+UI defaults to English; toggle to Chinese with the EN/中文 button in the
+top-right of the side panel.
 """
 from __future__ import annotations
 import math
@@ -12,7 +12,7 @@ from typing import Callable
 import numpy as np
 import pygame
 
-# ---------- 布局 ----------
+# ---------- Layout ----------
 HUD_W = 280
 WORLD_SIZE = 900
 W, H = WORLD_SIZE + HUD_W, WORLD_SIZE
@@ -21,12 +21,13 @@ WORLD_OY = 0
 
 
 def load_font(size: int, bold: bool = False) -> pygame.font.Font:
-    """加载 CJK 字体. 优先 PyInstaller 打包的 _MEIPASS 里, 否则 Windows 字体."""
+    """Find a usable UI font that covers both Latin and CJK."""
     candidates = []
     if hasattr(sys, "_MEIPASS"):
         candidates.append(Path(sys._MEIPASS) / "msyh.ttc")
     candidates.append(Path("C:/Windows/Fonts/msyh.ttc"))
     candidates.append(Path("C:/Windows/Fonts/simhei.ttf"))
+    candidates.append(Path("C:/Windows/Fonts/segoeui.ttf"))
     for p in candidates:
         if p.exists():
             f = pygame.font.Font(str(p), size)
@@ -51,7 +52,46 @@ COL_INPUT       = (28, 32, 42)
 COL_INPUT_FOCUS = (40, 50, 70)
 COL_BORDER      = (90, 100, 120)
 
-SHAPES = ["圆", "方", "三角", "椭圆"]
+I18N = {
+    "en": {
+        "title":        "Ball Sandbox",
+        "shapes":       ["Circle", "Square", "Triangle", "Ellipse"],
+        "size":         "Container size",
+        "gravity":      "Gravity (px/s²)",
+        "restitution":  "Restitution (wall bounce)",
+        "damping":      "Damping (lower = faster decay)",
+        "radius":       "Ball radius",
+        "spawn":        "Balls per click",
+        "spawn_hint":   "(or type exact value)",
+        "pause":        "Pause",
+        "clear":        "Clear",
+        "balls":        "Balls",
+        "fps":          "FPS",
+        "hint":         "L-click = spawn cluster   R-drag = spray",
+        "toggle":       "中文",
+    },
+    "zh": {
+        "title":        "小球沙盒",
+        "shapes":       ["圆", "方", "三角", "椭圆"],
+        "size":         "容器大小",
+        "gravity":      "重力 (像素/s²)",
+        "restitution":  "弹性 (墙反弹)",
+        "damping":      "阻尼 (越小衰减越快)",
+        "radius":       "球半径",
+        "spawn":        "每次添加球数",
+        "spawn_hint":   "(或直接输入)",
+        "pause":        "暂停",
+        "clear":        "清空",
+        "balls":        "球数",
+        "fps":          "FPS",
+        "hint":         "鼠标左键 = 加一簇   右键拖 = 喷",
+        "toggle":       "EN",
+    },
+}
+
+# Shapes are addressed by index everywhere in the physics code so the
+# language can switch without breaking dispatch.
+CIRCLE, SQUARE, TRIANGLE, ELLIPSE = 0, 1, 2, 3
 
 
 @dataclass
@@ -62,18 +102,18 @@ class State:
     restitution: float   = 0.85
     damping: float       = 0.9995
     ball_radius: float   = 3.0
-    shape_idx: int       = 0
+    shape_idx: int       = CIRCLE
     shape_param: float   = 400.0
     paused: bool         = False
     spawn_count: int     = 200
+    lang: str            = "en"
 
-    @property
-    def shape(self) -> str:
-        return SHAPES[self.shape_idx]
+    def tr(self, key: str) -> str:
+        return I18N[self.lang][key]
 
 
 # =========================================================================
-#                            NumPy 物理核心
+#                            NumPy physics
 # =========================================================================
 
 def integrate(pos: np.ndarray, vel: np.ndarray, dt: float,
@@ -110,7 +150,6 @@ def wall_square(pos, vel, cx, cy, half, r, rest):
     xhi = cx + half - r
     ylo = cy - half + r
     yhi = cy + half - r
-    # 4 个面分别处理 (向量化)
     for axis, lo, hi in ((0, xlo, xhi), (1, ylo, yhi)):
         m_lo = pos[:, axis] < lo
         if m_lo.any():
@@ -125,9 +164,10 @@ def wall_square(pos, vel, cx, cy, half, r, rest):
 
 
 def wall_triangle(pos, vel, cx, cy, R, r, rest):
+    """Equilateral triangle, circumradius R, vertex up. Iterate 3 outward
+    edge normals + apothem (R/2)."""
     s32 = math.sqrt(3.0) / 2.0
     apothem = R * 0.5 - r
-    # 3 条边的外法向
     normals = np.array([[0.0, 1.0], [-s32, -0.5], [s32, -0.5]])
     rel = pos - np.array([cx, cy])
     for nx, ny in normals:
@@ -149,6 +189,7 @@ def wall_triangle(pos, vel, cx, cy, R, r, rest):
 
 
 def wall_ellipse(pos, vel, cx, cy, a, b, r, rest):
+    """Ellipse (x/a)² + (y/b)² = 1, radial-scaling approximation."""
     a_eff = a - r
     b_eff = b - r
     a2 = a_eff * a_eff
@@ -186,18 +227,18 @@ def step_walls(state: State):
     R = state.shape_param
     r = state.ball_radius
     rest = state.restitution
-    if state.shape == "圆":
+    if state.shape_idx == CIRCLE:
         wall_circle(state.pos, state.vel, cx, cy, R, r, rest)
-    elif state.shape == "方":
+    elif state.shape_idx == SQUARE:
         wall_square(state.pos, state.vel, cx, cy, R, r, rest)
-    elif state.shape == "三角":
+    elif state.shape_idx == TRIANGLE:
         wall_triangle(state.pos, state.vel, cx, cy, R, r, rest)
-    elif state.shape == "椭圆":
+    elif state.shape_idx == ELLIPSE:
         wall_ellipse(state.pos, state.vel, cx, cy, R, R * 0.65, r, rest)
 
 
 # =========================================================================
-#                            渲染
+#                            Rendering
 # =========================================================================
 
 def hsv_to_rgb_arr(hue: np.ndarray) -> np.ndarray:
@@ -218,7 +259,7 @@ def hsv_to_rgb_arr(hue: np.ndarray) -> np.ndarray:
 def world_y_range(state: State):
     cy = WORLD_SIZE * 0.5
     R = state.shape_param
-    if state.shape == "椭圆":
+    if state.shape_idx == ELLIPSE:
         return cy - R * 0.65, cy + R * 0.65
     return cy - R, cy + R
 
@@ -227,17 +268,17 @@ def draw_container(screen, state: State):
     cx = WORLD_OX + WORLD_SIZE // 2
     cy = WORLD_OY + WORLD_SIZE // 2
     R = int(state.shape_param)
-    if state.shape == "圆":
+    if state.shape_idx == CIRCLE:
         pygame.draw.circle(screen, COL_WALL, (cx, cy), R, 1)
-    elif state.shape == "方":
+    elif state.shape_idx == SQUARE:
         pygame.draw.rect(screen, COL_WALL, (cx - R, cy - R, 2 * R, 2 * R), 1)
-    elif state.shape == "三角":
+    elif state.shape_idx == TRIANGLE:
         s32 = math.sqrt(3) / 2
         pts = [(cx, cy - R),
                (cx - R * s32, cy + R / 2),
                (cx + R * s32, cy + R / 2)]
         pygame.draw.polygon(screen, COL_WALL, pts, 1)
-    elif state.shape == "椭圆":
+    elif state.shape_idx == ELLIPSE:
         b = int(R * 0.65)
         pygame.draw.ellipse(screen, COL_WALL, (cx - R, cy - b, 2 * R, 2 * b), 1)
 
@@ -279,15 +320,20 @@ def add_balls(state: State, wx: float, wy: float, count: int,
 
 
 # =========================================================================
-#                            控件
+#                            Widgets
 # =========================================================================
+# Widget labels are functions returning a string so they can be re-evaluated
+# in whatever language is currently active.
+
+LabelFn = Callable[[], str]
+
 
 class Slider:
-    def __init__(self, rect, label, vmin, vmax, value, fmt="{:.2f}",
+    def __init__(self, rect, label_fn: LabelFn, vmin, vmax, value, fmt="{:.2f}",
                  on_change: Callable[[float], None] | None = None,
                  integer: bool = False, log: bool = False):
         self.rect = pygame.Rect(rect)
-        self.label = label
+        self.label_fn = label_fn
         self.vmin, self.vmax = vmin, vmax
         self._value = value
         self.fmt = fmt
@@ -339,7 +385,7 @@ class Slider:
                 self.value = self._value + ev.y * step
 
     def draw(self, surf, font, font_small):
-        lab = font_small.render(self.label, True, COL_TEXT_DIM)
+        lab = font_small.render(self.label_fn(), True, COL_TEXT_DIM)
         val = font.render(self.fmt.format(self._value), True, COL_TEXT)
         surf.blit(lab, (self.rect.x, self.rect.y - 18))
         surf.blit(val, (self.rect.right - val.get_width(), self.rect.y - 20))
@@ -355,10 +401,10 @@ class Slider:
 
 
 class Button:
-    def __init__(self, rect, label, on_click: Callable[[], None],
+    def __init__(self, rect, label_fn: LabelFn, on_click: Callable[[], None],
                  toggled_getter: Callable[[], bool] | None = None):
         self.rect = pygame.Rect(rect)
-        self.label = label
+        self.label_fn = label_fn
         self.on_click = on_click
         self.toggled_getter = toggled_getter
         self.hover = False
@@ -375,18 +421,18 @@ class Button:
         base = COL_BTN_ON if on else (COL_BTN_HOVER if self.hover else COL_BTN)
         pygame.draw.rect(surf, base, self.rect, border_radius=5)
         pygame.draw.rect(surf, COL_BORDER, self.rect, 1, border_radius=5)
-        text = font.render(self.label, True, COL_TEXT)
+        text = font.render(self.label_fn(), True, COL_TEXT)
         surf.blit(text,
                   (self.rect.x + (self.rect.width  - text.get_width())  // 2,
                    self.rect.y + (self.rect.height - text.get_height()) // 2))
 
 
 class NumberInput:
-    def __init__(self, rect, label, value,
+    def __init__(self, rect, label_fn: LabelFn, value,
                  vmin: int = 0, vmax: int = 1_000_000,
                  on_commit: Callable[[int], None] | None = None):
         self.rect = pygame.Rect(rect)
-        self.label = label
+        self.label_fn = label_fn
         self.value = value
         self.text = str(value)
         self.vmin = vmin
@@ -426,7 +472,7 @@ class NumberInput:
             self.on_commit(v)
 
     def draw(self, surf, font, font_small):
-        lab = font_small.render(self.label, True, COL_TEXT_DIM)
+        lab = font_small.render(self.label_fn(), True, COL_TEXT_DIM)
         surf.blit(lab, (self.rect.x, self.rect.y - 18))
         color = COL_INPUT_FOCUS if self.focused else COL_INPUT
         pygame.draw.rect(surf, color, self.rect, border_radius=4)
@@ -448,7 +494,7 @@ class App:
     def __init__(self):
         pygame.init()
         self.screen = pygame.display.set_mode((W, H))
-        pygame.display.set_caption("小球沙盒")
+        pygame.display.set_caption("Ball Sandbox")
         self.font       = load_font(16)
         self.font_bold  = load_font(16, bold=True)
         self.font_small = load_font(13)
@@ -458,73 +504,88 @@ class App:
         self.drag_spawning = False
         self.build_ui()
 
+    def tr(self, key: str) -> str:
+        return self.state.tr(key)
+
     def build_ui(self):
         s = self.state
         margin = 14
         x0 = margin
         bw = HUD_W - 2 * margin
-        y = 50
 
+        # Language toggle: top-right of the panel
+        toggle_w = 60
+        self.lang_btn = Button((HUD_W - toggle_w - margin, 14, toggle_w, 26),
+                               lambda: self.tr("toggle"),
+                               on_click=self._toggle_lang)
+
+        y = 50
         self.shape_btns = []
         btn_w = (bw - 9) // 4
-        for i, name in enumerate(SHAPES):
+        for i in range(4):
             r = (x0 + i * (btn_w + 3), y, btn_w, 30)
             self.shape_btns.append(
-                Button(r, name,
+                Button(r,
+                       (lambda i=i: lambda: self.tr("shapes")[i])(),
                        on_click=lambda i=i: setattr(s, "shape_idx", i),
                        toggled_getter=lambda i=i: s.shape_idx == i))
         y += 50
 
-        self.size_sl = Slider((x0, y, bw, 14), "容器大小", 60, WORLD_SIZE / 2 - 5,
-                              s.shape_param, fmt="{:.0f}",
+        self.size_sl = Slider((x0, y, bw, 14), lambda: self.tr("size"),
+                              60, WORLD_SIZE / 2 - 5, s.shape_param, fmt="{:.0f}",
                               on_change=lambda v: setattr(s, "shape_param", v))
         y += 36
-        self.grav_sl = Slider((x0, y, bw, 14), "重力 (像素/s²)", 0, 3000,
-                              s.gravity, fmt="{:.0f}",
+        self.grav_sl = Slider((x0, y, bw, 14), lambda: self.tr("gravity"),
+                              0, 3000, s.gravity, fmt="{:.0f}",
                               on_change=lambda v: setattr(s, "gravity", v))
         y += 36
-        self.rest_sl = Slider((x0, y, bw, 14), "弹性 (墙反弹)", 0, 1.0,
-                              s.restitution, fmt="{:.2f}",
+        self.rest_sl = Slider((x0, y, bw, 14), lambda: self.tr("restitution"),
+                              0, 1.0, s.restitution, fmt="{:.2f}",
                               on_change=lambda v: setattr(s, "restitution", v))
         y += 36
-        self.damp_sl = Slider((x0, y, bw, 14), "阻尼 (越小衰减越快)", 0.95, 1.0,
-                              s.damping, fmt="{:.4f}",
+        self.damp_sl = Slider((x0, y, bw, 14), lambda: self.tr("damping"),
+                              0.95, 1.0, s.damping, fmt="{:.4f}",
                               on_change=lambda v: setattr(s, "damping", v))
         y += 36
-        self.rad_sl = Slider((x0, y, bw, 14), "球半径", 0.5, 12,
-                             s.ball_radius, fmt="{:.1f}",
+        self.rad_sl = Slider((x0, y, bw, 14), lambda: self.tr("radius"),
+                             0.5, 12, s.ball_radius, fmt="{:.1f}",
                              on_change=lambda v: setattr(s, "ball_radius", v))
         y += 40
-        self.spawn_sl = Slider((x0, y, bw, 14), "每次添加球数", 1, 50_000,
-                               s.spawn_count, fmt="{:.0f}", integer=True, log=True,
+        self.spawn_sl = Slider((x0, y, bw, 14), lambda: self.tr("spawn"),
+                               1, 50_000, s.spawn_count, fmt="{:.0f}",
+                               integer=True, log=True,
                                on_change=lambda v: (setattr(s, "spawn_count", v),
                                                     self._sync_spawn_input(v)))
         y += 24
-        self.spawn_in = NumberInput((x0, y, bw, 24), "(或直接输入)", s.spawn_count,
-                                    vmin=1, vmax=50_000,
+        self.spawn_in = NumberInput((x0, y, bw, 24), lambda: self.tr("spawn_hint"),
+                                    s.spawn_count, vmin=1, vmax=50_000,
                                     on_commit=lambda v: (setattr(s, "spawn_count", v),
                                                          setattr(self.spawn_sl, "_value", v)))
         y += 40
 
-        self.pause_btn = Button((x0, y, (bw - 8) // 2, 32), "暂停",
+        self.pause_btn = Button((x0, y, (bw - 8) // 2, 32), lambda: self.tr("pause"),
                                 on_click=lambda: setattr(s, "paused", not s.paused),
                                 toggled_getter=lambda: s.paused)
-        self.clear_btn = Button((x0 + (bw - 8) // 2 + 8, y, (bw - 8) // 2, 32), "清空",
+        self.clear_btn = Button((x0 + (bw - 8) // 2 + 8, y, (bw - 8) // 2, 32),
+                                lambda: self.tr("clear"),
                                 on_click=self._clear)
 
         self.controls = [
+            self.lang_btn,
             *self.shape_btns,
             self.size_sl, self.grav_sl, self.rest_sl, self.damp_sl, self.rad_sl,
             self.spawn_sl, self.spawn_in,
             self.pause_btn, self.clear_btn,
         ]
 
+    def _toggle_lang(self):
+        self.state.lang = "zh" if self.state.lang == "en" else "en"
+
     def _clear(self):
         self.state.pos = np.zeros((0, 2), dtype=np.float64)
         self.state.vel = np.zeros((0, 2), dtype=np.float64)
 
     def _sync_spawn_input(self, v: int):
-        # 拖 slider 时同步到 input, 但用户正在打字就别打断
         if not self.spawn_in.focused:
             self.spawn_in.value = v
             self.spawn_in.text = str(v)
@@ -583,7 +644,7 @@ class App:
         pygame.draw.rect(self.screen, COL_HUD, (0, 0, HUD_W, H))
         pygame.draw.line(self.screen, COL_BORDER, (HUD_W - 1, 0), (HUD_W - 1, H), 1)
 
-        title = self.font_title.render("小球沙盒", True, COL_TEXT)
+        title = self.font_title.render(self.tr("title"), True, COL_TEXT)
         self.screen.blit(title, (14, 12))
 
         for c in self.controls:
@@ -596,10 +657,10 @@ class App:
 
         y = H - 90
         stat = [
-            f"球数: {self.state.pos.shape[0]:,}",
-            f"FPS:  {self.clock.get_fps():.0f}",
+            f"{self.tr('balls')}: {self.state.pos.shape[0]:,}",
+            f"{self.tr('fps')}:   {self.clock.get_fps():.0f}",
             "",
-            "鼠标左键 = 加一簇   右键拖 = 喷",
+            self.tr("hint"),
         ]
         for line in stat:
             t = self.font_small.render(line, True, COL_TEXT_DIM)

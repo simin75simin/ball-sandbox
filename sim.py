@@ -1,16 +1,15 @@
-"""
-小球落入大圆环的物理模拟
-================================
+"""Balls falling inside a big ring — offline mp4 renderer.
 
-参考: "2^27 balls dropped inside a circle" 的视觉效果。
-本实现:
-  - 2D 圆形容器 + 重力
-  - 均匀网格空间哈希做邻居查询 (O(N) 平均)
-  - PBD 风格的位置投影解决重叠与边界
-  - Numba JIT 加速核心循环
-  - imageio + ffmpeg 输出 mp4
+Inspired by "2^27 balls dropped inside a circle"
+(https://www.youtube.com/watch?v=7IE2kM6vyAw).
 
-参数在 CONFIG 区可调.
+  - 2D circular container + gravity
+  - Uniform-grid spatial hashing for neighbor queries (O(N) avg)
+  - PBD position projection for ball-ball overlap and walls
+  - Numba JIT for the hot loops
+  - imageio + ffmpeg for mp4 output
+
+Tweak the CONFIG block below to taste.
 """
 
 from __future__ import annotations
@@ -24,37 +23,37 @@ import numpy as np
 from numba import njit, prange
 
 # ---------- CONFIG ----------
-N_BALLS         = 80_000          # 总球数 (球小了所以加量以保持视觉密度)
-WIDTH, HEIGHT   = 900, 900        # 画布像素
-CONTAINER_R     = 380.0           # 容器半径
-BALL_R          = 0.16            # 球半径 (亚像素 ~ 10x smaller than before)
-GRAVITY         = 320.0           # 像素/秒^2
-DT              = 1.0 / 240.0     # 物理子步长
-SUBSTEPS        = 4               # 每帧子步数 => 物理 240 Hz
+N_BALLS         = 22_000          # total ball count
+WIDTH, HEIGHT   = 900, 900        # canvas px
+CONTAINER_R     = 270.0           # container radius (px) — sized to be ~filled at rest
+BALL_R          = 1.6             # ball radius (px)
+GRAVITY         = 280.0           # px/s²
+DT              = 1.0 / 240.0     # physics sub-step
+SUBSTEPS        = 4               # sub-steps per frame → 240 Hz physics
 FPS             = 60
-DURATION_S      = 12              # 视频时长
-RESTITUTION     = 0.85            # 墙面反弹 (高 -> 长时间保持弹跳)
-DAMPING         = 0.99995         # 全局速度阻尼/步 (接近 1 -> 几乎无空气阻力)
-PBD_ITERS       = 1               # 每子步位置投影松弛次数
-PBD_PUSH        = 0.25            # 每次松弛的位置修正比例 (碰撞模式用)
+DURATION_S      = 10              # video length
+RESTITUTION     = 0.55            # wall bounce
+DAMPING         = 0.9997          # global velocity damping per step
+PBD_ITERS       = 1               # PBD relaxation iterations per substep
+PBD_PUSH        = 0.08            # position-correction fraction per relaxation
+OUT_PATH        = Path(__file__).with_name("output.mp4")
 SEED            = 7
 
-# --- 初始点簇参数 ---
-CLUSTER_X_OFF   = 0.0
-CLUSTER_Y_FROM_TOP = 30.0
-CLUSTER_R       = 22.0            # 视觉上像个点
-CLUSTER_VEL_JIT = 220.0           # 初速抖动 (±), 让球能竖向铺开形成可见光谱
+# --- initial cluster ---
+CLUSTER_X_OFF       = 0.0
+CLUSTER_Y_FROM_TOP  = 35.0
+CLUSTER_R           = 65.0        # small dot, ~24% of container R
 # ----------------------------
 
 CX, CY = WIDTH * 0.5, HEIGHT * 0.5
-# 网格边长至少 1 像素 (亚像素球时避免 N_CELLS 爆炸); 仍保证 >= 2r
+# Cell side must be >= 2r; clamp to >=1px to keep N_CELLS sane for sub-pixel balls
 CELL = max(2.0 * BALL_R, 1.0)
 GRID_W = int(math.ceil(WIDTH  / CELL)) + 2
 GRID_H = int(math.ceil(HEIGHT / CELL)) + 2
 N_CELLS = GRID_W * GRID_H
 
 
-# ---------------- 物理核心 (Numba) ----------------
+# ---------------- physics core (Numba) ----------------
 
 @njit(cache=True, fastmath=True)
 def _cell_index(x, y, cell, gw):
@@ -84,10 +83,11 @@ def _scatter_balls(pos, cell_start, cell_cursor, ball_idx, cell, gw):
 @njit(cache=True, fastmath=True, parallel=True)
 def _resolve_collisions(pos, cell_start, cell_count, ball_idx,
                         cell, gw, gh, ball_r, push_scale):
-    """
-    PBD 位置投影: 对每个球, 检查同格 + 8 邻格, 把重叠的对均匀分开.
-    push_scale < 1.0 让分离每步只发生一部分, 整体扩散更"缓".
-    若两球完全重合 (d≈0), 给一个微小随机方向打破奇异.
+    """PBD position projection: for each ball, walk its own cell + 8 neighbors,
+    push apart any overlap (i and j move half each). push_scale<1 spreads the
+    fix across multiple iterations for smoother dispersal. If two balls are
+    coincident (d≈0), use a stable pseudo-random direction from (i,j) to break
+    the singularity.
     """
     n = pos.shape[0]
     delta = np.zeros_like(pos)
@@ -123,7 +123,6 @@ def _resolve_collisions(pos, cell_start, cell_count, ball_idx,
                             nx = dx * inv
                             ny = dy * inv
                         else:
-                            # 完全重合: 用稳定的伪随机方向 (基于索引)
                             ang = (i * 0.6180339887 + j * 0.2718281828) * 6.2831853
                             nx = math.cos(ang)
                             ny = math.sin(ang)
@@ -150,10 +149,8 @@ def _wall_constraint(pos, vel, cx, cy, R, ball_r, restitution):
             d = math.sqrt(d2)
             nx = dx / d
             ny = dy / d
-            # 投影回边界内
             pos[i, 0] = cx + nx * R_eff
             pos[i, 1] = cy + ny * R_eff
-            # 反射法向速度
             vn = vel[i, 0] * nx + vel[i, 1] * ny
             if vn > 0.0:
                 vel[i, 0] -= (1.0 + restitution) * vn * nx
@@ -173,7 +170,7 @@ def _integrate(pos, vel, dt, gravity, damping):
 
 @njit(cache=True, fastmath=True)
 def _recover_velocity(pos, prev, vel, dt):
-    """根据 PBD 投影后的位置变化校正速度 (位置基方法)."""
+    """Re-derive velocity from the PBD-projected position change."""
     n = pos.shape[0]
     inv = 1.0 / dt
     for i in range(n):
@@ -181,15 +178,12 @@ def _recover_velocity(pos, prev, vel, dt):
         vel[i, 1] = (pos[i, 1] - prev[i, 1]) * inv
 
 
-# ---------------- 渲染 (Numba) ----------------
+# ---------------- rendering (Numba) ----------------
 
 @njit(cache=True, fastmath=True, parallel=True)
 def _render(pos, colors, frame, ball_r, cx, cy, R):
-    """
-    把每个球绘制为实心圆 (反走样比较省, 这里直接硬边).
-    frame: H x W x 3 uint8, 已经预先清成背景色.
-    在容器外的像素留作墙体外观.
-    """
+    """Rasterize every ball as a solid disc (no AA — fine for tiny balls).
+    `frame` is H×W×3 uint8 pre-filled with the background."""
     H = frame.shape[0]
     W = frame.shape[1]
     r_i = int(math.ceil(ball_r))
@@ -217,8 +211,8 @@ def _render(pos, colors, frame, ball_r, cx, cy, R):
 
 
 def make_background():
-    """生成带圆形容器轮廓的背景图."""
-    bg = np.full((HEIGHT, WIDTH, 3), 12, dtype=np.uint8)  # 深灰
+    """Container outline on a dark backdrop, pre-rendered and copied each frame."""
+    bg = np.full((HEIGHT, WIDTH, 3), 12, dtype=np.uint8)
     ys, xs = np.ogrid[:HEIGHT, :WIDTH]
     d2 = (xs - CX) ** 2 + (ys - CY) ** 2
     inside = d2 <= (CONTAINER_R + 1) ** 2
@@ -244,48 +238,51 @@ def _hsv_to_rgb(h, s, v):
 
 
 def make_stream_colors(n, cycles=8):
-    """按 spawn 顺序生成彩虹色 (循环若干圈), 让喷出的流呈现彩带."""
+    """Rainbow cycle along spawn order — for a 'colored ribbon' look."""
     idx = np.arange(n, dtype=np.float64)
     hues = (idx / n * cycles) % 1.0
     return _hsv_to_rgb(hues, 0.88, 1.0)
 
 
 def init_cluster(rng):
-    """所有球一次性放在圆顶附近的小簇里, 带轻微初速抖动 (让它们能彼此分开形成可见光谱)."""
+    """Place every ball in a small disk near the top of the container, with
+    light initial velocity jitter so they spread enough to make the spectrum
+    visible."""
     cx_emit = CX + CLUSTER_X_OFF
     cy_emit = CY - CONTAINER_R + CLUSTER_Y_FROM_TOP
     rs = CLUSTER_R * np.sqrt(rng.random(N_BALLS))
     ths = 2.0 * np.pi * rng.random(N_BALLS)
     pos = np.stack([cx_emit + rs * np.cos(ths),
                     cy_emit + rs * np.sin(ths)], axis=1).astype(np.float64)
-    vel = rng.uniform(-CLUSTER_VEL_JIT, CLUSTER_VEL_JIT, size=pos.shape)
+    vel = np.zeros_like(pos)
     return pos, vel, (cx_emit, cy_emit)
 
 
-_Y_TOP    = CY - CONTAINER_R       # 容器内最高 y
-_Y_BOTTOM = CY + CONTAINER_R       # 容器内最低 y
+_Y_TOP    = CY - CONTAINER_R
+_Y_BOTTOM = CY + CONTAINER_R
 _Y_SPAN   = _Y_BOTTOM - _Y_TOP
 
 
 def compute_spectrum_colors(pos):
-    """根据每球当前 y 在容器内的位置算光谱: 容器顶=红, 容器底=紫."""
+    """Per-frame ball colors from current y: container top = red, bottom = violet."""
     y_norm = np.clip((pos[:, 1] - _Y_TOP) / _Y_SPAN, 0.0, 1.0)
-    hue = y_norm * 0.83        # 0=红, 0.83≈紫
+    hue = y_norm * 0.83
     return _hsv_to_rgb(hue, 0.92, 1.0)
 
 
 def _physics_substep(pos, vel, prev, cell_count, cell_cursor,
                      cell_start, ball_idx, use_collide):
-    """一次物理子步.
+    """One physics substep.
 
-    顺序很关键:
-      1. 积分: 半隐式欧拉 (v 用旧 a 更新, 再用新 v 推 x)
-      2. (可选) PBD 球-球碰撞: 只动 position
-      3. 从位置改动反推速度 (PBD 的标准做法)
-      4. 墙约束 (最后): 把出界的球投影回来 + 反射法向速度
+    Order matters:
+      1. semi-implicit Euler integrate (v then x)
+      2. (optional) PBD ball-ball collisions — position only
+      3. derive v from position delta (the PBD canonical move)
+      4. wall constraint LAST — project pos back in, reflect normal velocity
 
-    第 4 步必须在第 3 步之后, 否则墙反射出来的速度会被 _recover_velocity 覆盖,
-    球就会卡在墙上不弹起.
+    Step 4 must come after step 3, otherwise _recover_velocity will overwrite
+    the wall's reflected velocity with the position-derived one and balls
+    appear stuck against the wall.
     """
     _integrate(pos, vel, DT, GRAVITY, DAMPING)
     if use_collide:
@@ -309,8 +306,9 @@ def run(use_collide=True, out_path=None, label=""):
             "output_collide.mp4" if use_collide else "output_nocollide.mp4")
     rng = np.random.default_rng(SEED)
     tag = f"[{label}] " if label else ""
-    print(f"{tag}初始化 {N_BALLS} 球 (r={BALL_R}) 于簇 R={CLUSTER_R} (圆顶下方 {CLUSTER_Y_FROM_TOP}px)")
-    print(f"{tag}模式: {'有球-球碰撞' if use_collide else '无球-球碰撞 (仅墙)'}")
+    print(f"{tag}init {N_BALLS} balls (r={BALL_R}) in cluster R={CLUSTER_R} "
+          f"({CLUSTER_Y_FROM_TOP}px below container top)")
+    print(f"{tag}mode: {'with ball-ball collisions' if use_collide else 'wall-only'}")
     pos, vel, _ = init_cluster(rng)
     bg = make_background()
 
@@ -321,12 +319,12 @@ def run(use_collide=True, out_path=None, label=""):
     prev_buf    = np.zeros_like(pos)
 
     n_frames = FPS * DURATION_S
-    print(f"{tag}输出 {n_frames} 帧 -> {out_path}")
+    print(f"{tag}rendering {n_frames} frames -> {out_path}")
 
     writer = imageio.get_writer(
         str(out_path), fps=FPS, codec="libx264",
         quality=None, macro_block_size=1, pixelformat="yuv420p",
-        ffmpeg_params=["-crf", "30", "-preset", "slow",
+        ffmpeg_params=["-crf", "24", "-preset", "medium",
                        "-movflags", "+faststart"],
     )
 
@@ -356,8 +354,8 @@ def run(use_collide=True, out_path=None, label=""):
     finally:
         writer.close()
 
-    print(f"{tag}完成. 视频: {out_path.resolve()}")
+    print(f"{tag}done. video: {out_path.resolve()}")
 
 
 if __name__ == "__main__":
-    run(use_collide=False, label="无碰撞")
+    run(use_collide=False, label="no-collide")

@@ -1,4 +1,4 @@
-"""为两种模式导出关键帧 PNG."""
+"""Dump a handful of keyframes from sim.py as PNGs for visual inspection."""
 from pathlib import Path
 import numpy as np
 from PIL import Image
